@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Checks that every url/sha256 pair in a formula matches the release's
+# published checksums.txt, so no hash in the tap is hand-written.
+#
+# Usage: script/verify-checksums Formula/trace.rb [checksums.txt]
+# Without a checksums file, it is downloaded from the formula's release
+# directory on https://usetrace.si/downloads/.
+set -euo pipefail
+
+fail() { printf 'verify-checksums: %s\n' "$*" >&2; exit 1; }
+
+formula=${1:?usage: script/verify-checksums FORMULA [CHECKSUMS]}
+checksums=${2:-}
+[ -f "$formula" ] || fail "formula not found: $formula"
+
+version=$(awk -F '"' '$1 == "  version " { print $2; exit }' "$formula")
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || fail 'formula has no valid version'
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+if [ -z "$checksums" ]; then
+  checksums=$work/checksums.txt
+  curl --proto '=https' --tlsv1.2 --fail --location --silent --show-error --retry 3 \
+    --max-time 60 -o "$checksums" "https://usetrace.si/downloads/v$version/checksums.txt" ||
+    fail "could not download checksums.txt for $version"
+fi
+
+# Pairs of "url sha256", in formula order.
+awk -F '"' '
+  $1 ~ /^ *url $/ { url = $2; next }
+  $1 ~ /^ *sha256 $/ { if (url == "") { exit 2 } print url, $2; url = "" }
+' "$formula" > "$work/pairs" || fail 'sha256 without a preceding url'
+[ -s "$work/pairs" ] || fail 'formula has no url/sha256 pairs'
+
+prefix="https://usetrace.si/downloads/v$version/"
+count=0
+while read -r url sha; do
+  case "$url" in "$prefix"*) ;; *) fail "unexpected download location: $url" ;; esac
+  name=${url#"$prefix"}
+  case "$name" in */*|'') fail "unexpected archive name: $name" ;; esac
+  expected=$(awk -v name="$name" '$2 == name || $2 == "*" name { sum = $1; n++ } END { if (n == 1) print sum }' "$checksums")
+  [ -n "$expected" ] || fail "no single published checksum for $name"
+  [ "$sha" = "$expected" ] || fail "sha256 of $name is $sha, but the release publishes $expected"
+  count=$((count + 1))
+done < "$work/pairs"
+printf 'All %d archive checksums in %s match the published checksums.txt for %s\n' "$count" "$formula" "$version"
