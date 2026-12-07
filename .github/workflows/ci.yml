@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Validate formula and scripts
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Formula syntax
+        run: ruby -c Formula/trace.rb
+
+      - name: Script syntax
+        run: bash -n script/generate-formula script/verify-checksums
+
+      - name: ShellCheck
+        run: shellcheck script/generate-formula script/verify-checksums
+
+      - name: Formula checksums match the published release
+        run: script/verify-checksums Formula/trace.rb
